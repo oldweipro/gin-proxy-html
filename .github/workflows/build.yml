@@ -67,10 +67,61 @@ jobs:
       with:
         path: artifacts
 
+    - name: Prepare release files
+      run: |
+        mkdir -p release
+        find artifacts -name "gin-service-*" -type f -exec cp {} release/ \;
+        ls -la release/
+
     - name: Create Release
       uses: softprops/action-gh-release@v2
       with:
-        files: artifacts/**/*
+        files: release/*
         generate_release_notes: true
+        draft: false
+        prerelease: false
+        body: |
+          ## 📦 安装说明
+
+          ### Windows
+          1. 下载 `gin-service-windows-amd64.exe`
+          2. 重命名为 `gin-service.exe`
+          3. 以管理员身份运行：`gin-service.exe install`
+
+          ### Linux
+          ```bash
+          # 下载并安装
+          wget https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/gin-service-linux-amd64
+          chmod +x gin-service-linux-amd64
+          sudo mv gin-service-linux-amd64 /usr/local/bin/gin-service
+          sudo gin-service install
+          ```
+
+          ### macOS
+          ```bash
+          # Intel Mac
+          curl -L -o gin-service https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/gin-service-darwin-amd64
+          # Apple Silicon Mac  
+          curl -L -o gin-service https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/gin-service-darwin-arm64
+          
+          chmod +x gin-service
+          sudo mv gin-service /usr/local/bin/
+          sudo gin-service install
+          ```
+
+          ## 🚀 快速开始
+
+          ```bash
+          gin-service status    # 查看状态
+          gin-service start     # 启动服务
+          gin-service stop      # 停止服务
+          gin-service restart   # 重启服务
+          ```
+
+          服务默认运行在 http://localhost:8300
+
+          ## 📝 更新内容
+
+          查看下方自动生成的更新日志了解详细变更。
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
