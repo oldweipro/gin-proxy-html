@@ -2,109 +2,347 @@ name: Release
 
 on:
   push:
-    tags: [ 'v*' ]
+    tags:
+      - 'v*'  # 匹配 v1.0.0, v2.1.3 等标签
+
+env:
+  APP_NAME: gin-service
+  GO_VERSION: '1.24'
+
+permissions:
+  contents: write
+  packages: write
+  security-events: write
 
 jobs:
-  build:
+  # 预处理：验证和准备
+  prepare:
+    name: Prepare Release
     runs-on: ubuntu-latest
-    
-    strategy:
-      matrix:
-        os: [linux, windows, darwin]
-        arch: [amd64, arm64]
-        exclude:
-          - os: windows
-            arch: arm64
-
+    outputs:
+      version: ${{ steps.version.outputs.VERSION }}
+      clean_version: ${{ steps.version.outputs.CLEAN_VERSION }}
+      is_prerelease: ${{ steps.version.outputs.IS_PRERELEASE }}
     steps:
-    - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.24'
-
-    - name: Download dependencies
-      run: go mod download
-
-    - name: Build binary
-      run: |
-        mkdir -p build
-        GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -ldflags="-s -w" -o build/gin-service-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }} .
-
-    - name: Upload build artifacts
-      uses: actions/upload-artifact@v4
-      with:
-        name: gin-service-${{ matrix.os }}-${{ matrix.arch }}
-        path: build/gin-service-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }}
-
-  release:
-    needs: build
-    runs-on: ubuntu-latest
-    
-    steps:
-    - uses: actions/checkout@v4
-    
-    - name: Download all artifacts
-      uses: actions/download-artifact@v4
-      with:
-        path: artifacts
-
-    - name: Prepare release files
-      run: |
-        mkdir -p release
-        find artifacts -name "gin-service-*" -type f -exec cp {} release/ \;
-        ls -la release/
-
-    - name: Create Release
-      uses: softprops/action-gh-release@v2
-      with:
-        files: release/*
-        generate_release_notes: true
-        draft: false
-        prerelease: false
-        body: |
-          ## 📦 安装说明
-
-          ### Windows
-          1. 下载 `gin-service-windows-amd64.exe`
-          2. 重命名为 `gin-service.exe`
-          3. 以管理员身份运行：`gin-service.exe install`
-
-          ### Linux
-          ```bash
-          # 下载并安装
-          wget https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/gin-service-linux-amd64
-          chmod +x gin-service-linux-amd64
-          sudo mv gin-service-linux-amd64 /usr/local/bin/gin-service
-          sudo gin-service install
-          ```
-
-          ### macOS
-          ```bash
-          # Intel Mac
-          curl -L -o gin-service https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/gin-service-darwin-amd64
-          # Apple Silicon Mac  
-          curl -L -o gin-service https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/gin-service-darwin-arm64
+      - name: Extract version info
+        id: version
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/}
+          CLEAN_VERSION=${VERSION#v}
           
-          chmod +x gin-service
-          sudo mv gin-service /usr/local/bin/
-          sudo gin-service install
-          ```
+          # 检查是否为预发布版本（包含 alpha, beta, rc 等）
+          if [[ $VERSION =~ (alpha|beta|rc|dev|pre) ]]; then
+            IS_PRERELEASE=true
+          else
+            IS_PRERELEASE=false
+          fi
+          
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+          echo "CLEAN_VERSION=$CLEAN_VERSION" >> $GITHUB_OUTPUT
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> $GITHUB_OUTPUT
+          
+          echo "📋 Release Info:"
+          echo "  Version: $VERSION"
+          echo "  Clean Version: $CLEAN_VERSION"
+          echo "  Is Prerelease: $IS_PRERELEASE"
 
-          ## 🚀 快速开始
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
 
-          ```bash
-          gin-service status    # 查看状态
-          gin-service start     # 启动服务
-          gin-service stop      # 停止服务
-          gin-service restart   # 重启服务
-          ```
+      - name: Run tests
+        run: |
+          echo "🧪 Running tests..."
+          go test -v -race -coverprofile=coverage.out ./...
+          go tool cover -func=coverage.out
 
-          服务默认运行在 http://localhost:8300
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          file: ./coverage.out
+          flags: unittests
+          name: codecov-umbrella
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
-          ## 📝 更新内容
+      - name: Run Go vulnerability check
+        run: |
+          echo "🔍 Scanning Go dependencies for vulnerabilities..."
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
 
-          查看下方自动生成的更新日志了解详细变更。
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # 构建多平台二进制文件
+  build-binaries:
+    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: freebsd
+            goarch: amd64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Cache Go modules and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('**/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-${{ matrix.goos }}-${{ matrix.goarch }}-
+            ${{ runner.os }}-go-${{ matrix.goos }}-
+            ${{ runner.os }}-go-
+
+      - name: Build binary
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: 0
+        run: |
+          echo "🔨 Building for $GOOS/$GOARCH..."
+          
+          # 设置二进制文件名
+          BINARY_NAME="${{ env.APP_NAME }}"
+          if [ "$GOOS" = "windows" ]; then
+            BINARY_NAME="${BINARY_NAME}.exe"
+          fi
+          
+          # 设置输出目录
+          OUTPUT_DIR="dist/${GOOS}-${GOARCH}"
+          mkdir -p "$OUTPUT_DIR"
+          
+          # 构建参数
+          BUILD_FLAGS=(
+            -trimpath
+            -ldflags="-w -s -X main.version=${{ needs.prepare.outputs.version }} -X main.buildTime=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.gitCommit=${GITHUB_SHA:0:8}"
+          )
+          
+          # 构建二进制文件
+          go build "${BUILD_FLAGS[@]}" -o "${OUTPUT_DIR}/${BINARY_NAME}" .
+          
+          # 验证构建结果
+          ls -la "${OUTPUT_DIR}/"
+          
+          # 为 Unix 系统设置可执行权限
+          if [ "$GOOS" != "windows" ]; then
+            chmod +x "${OUTPUT_DIR}/${BINARY_NAME}"
+          fi
+
+      - name: Create archive
+        run: |
+          cd dist
+          ARCHIVE_NAME="${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-${{ matrix.goos }}-${{ matrix.goarch }}"
+          
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            # Windows 使用 ZIP
+            zip -r "${ARCHIVE_NAME}.zip" "${{ matrix.goos }}-${{ matrix.goarch }}/"
+            echo "📦 Created: ${ARCHIVE_NAME}.zip"
+          else
+            # Unix 系统使用 tar.gz
+            tar -czf "${ARCHIVE_NAME}.tar.gz" "${{ matrix.goos }}-${{ matrix.goarch }}/"
+            echo "📦 Created: ${ARCHIVE_NAME}.tar.gz"
+          fi
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          for file in *.{tar.gz,zip}; do
+            if [ -f "$file" ]; then
+              sha256sum "$file" >> checksums.txt
+              echo "✅ Checksum generated for $file"
+            fi
+          done 2>/dev/null || true
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          retention-days: 7
+
+  # 创建 GitHub Release
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [prepare, build-binaries]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Merge checksums
+        run: |
+          echo "📋 Merging checksums..."
+          find artifacts -name "checksums.txt" -exec cat {} \; | sort > final_checksums.txt
+          echo "✅ Final checksums:"
+          cat final_checksums.txt
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          echo "📝 Generating changelog..."
+          
+          # 获取上一个 tag
+          PREVIOUS_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          
+          if [ -z "$PREVIOUS_TAG" ]; then
+            CHANGELOG="🎉 首次发布"
+          else
+            echo "📊 Changes since $PREVIOUS_TAG:"
+          
+            # 分类生成变更日志
+            FEATURES=$(git log ${PREVIOUS_TAG}..HEAD --pretty=format:"- %s (%h)" --grep="feat:" --grep="feature:" --no-merges | head -10)
+            FIXES=$(git log ${PREVIOUS_TAG}..HEAD --pretty=format:"- %s (%h)" --grep="fix:" --grep="bug:" --no-merges | head -10)
+            OTHERS=$(git log ${PREVIOUS_TAG}..HEAD --pretty=format:"- %s (%h)" --no-merges --invert-grep --grep="feat:" --grep="feature:" --grep="fix:" --grep="bug:" | head -10)
+          
+            CHANGELOG=""
+            [ -n "$FEATURES" ] && CHANGELOG="${CHANGELOG}### 🚀 新功能\n${FEATURES}\n\n"
+            [ -n "$FIXES" ] && CHANGELOG="${CHANGELOG}### 🐛 问题修复\n${FIXES}\n\n"
+            [ -n "$OTHERS" ] && CHANGELOG="${CHANGELOG}### 🔧 其他更改\n${OTHERS}\n\n"
+          
+            if [ -z "$CHANGELOG" ]; then
+              CHANGELOG="### 📋 更改列表\n$(git log ${PREVIOUS_TAG}..HEAD --pretty=format:'- %s (%h)' --no-merges | head -10)"
+            fi
+          fi
+          
+          # 使用 EOF 处理多行输出
+          echo "CHANGELOG<<EOF" >> $GITHUB_OUTPUT
+          echo -e "$CHANGELOG" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.version }}
+          name: "🚀 ${{ env.APP_NAME }} ${{ needs.prepare.outputs.version }}"
+          prerelease: ${{ needs.prepare.outputs.is_prerelease }}
+          make_latest: ${{ needs.prepare.outputs.is_prerelease == 'false' }}
+          body: |
+            ## 📦 下载说明
+            
+            > **提示**: 下载后请验证文件校验和以确保完整性
+            
+            ### 📱 平台支持
+            
+            | 平台 | 架构 | 下载链接 |
+            |------|------|----------|
+            | 🐧 Linux | x64 | [${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-linux-amd64.tar.gz](../../releases/download/${{ needs.prepare.outputs.version }}/${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-linux-amd64.tar.gz) |
+            | 🐧 Linux | ARM64 | [${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-linux-arm64.tar.gz](../../releases/download/${{ needs.prepare.outputs.version }}/${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-linux-arm64.tar.gz) |
+            | 🍎 macOS | Intel | [${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-darwin-amd64.tar.gz](../../releases/download/${{ needs.prepare.outputs.version }}/${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-darwin-amd64.tar.gz) |
+            | 🍎 macOS | Apple Silicon | [${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-darwin-arm64.tar.gz](../../releases/download/${{ needs.prepare.outputs.version }}/${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-darwin-arm64.tar.gz) |
+            | 🪟 Windows | x64 | [${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-windows-amd64.zip](../../releases/download/${{ needs.prepare.outputs.version }}/${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-windows-amd64.zip) |
+            | 🐧 FreeBSD | x64 | [${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-freebsd-amd64.tar.gz](../../releases/download/${{ needs.prepare.outputs.version }}/${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-freebsd-amd64.tar.gz) |
+            
+            ### 📋 更新日志
+            
+            ${{ steps.changelog.outputs.CHANGELOG }}
+            
+            ### 🛠️ 部署指南
+            
+            #### 📦 二进制安装
+            ```bash
+            # 1. 下载对应平台的压缩包
+            # 2. 解压文件
+            tar -xzf ${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-linux-amd64.tar.gz  # Linux/macOS
+            # 或
+            unzip ${{ env.APP_NAME }}-${{ needs.prepare.outputs.version }}-windows-amd64.zip     # Windows
+            
+            # 3. 运行程序
+            ./linux-amd64/${{ env.APP_NAME }}  # Linux/macOS
+            # 或
+            .\windows-amd64\${{ env.APP_NAME }}.exe  # Windows
+            ```
+            
+            ### 🔍 校验文件完整性
+            ```bash
+            # 下载校验和文件
+            curl -LO https://github.com/${{ github.repository }}/releases/download/${{ needs.prepare.outputs.version }}/checksums.txt
+            
+            # 验证文件
+            sha256sum -c checksums.txt
+            ```
+            
+            ### 🩺 健康检查
+            ```bash
+            # 检查应用状态
+            curl http://localhost:8080/health
+            
+            # 或通过浏览器访问
+            # http://localhost:8080/health
+            ```
+            
+            ### 🆘 获取帮助
+            
+            - 📖 [用户文档](../../wiki)
+            - 🐛 [报告问题](../../issues/new)
+            - 💬 [讨论区](../../discussions)
+            
+            ---
+            
+            **完整更新日志**: [`${{ needs.prepare.outputs.version }}`](../../compare/${{ needs.prepare.outputs.version }})
+          files: |
+            artifacts/*
+            final_checksums.txt
+          fail_on_unmatched_files: false
+          generate_release_notes: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # 可选：通知构建完成
+  notify:
+    name: Post-release Notifications
+    runs-on: ubuntu-latest
+    needs: [prepare, release]
+    if: always()
+    steps:
+      - name: Notify Success
+        if: needs.release.result == 'success'
+        run: |
+          echo "🎉 Release ${{ needs.prepare.outputs.version }} created successfully!"
+          echo "📦 Binary assets uploaded"
+          echo "🔗 https://github.com/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.version }}"
+
+      - name: Notify Failure
+        if: needs.release.result == 'failure'
+        run: |
+          echo "❌ Release ${{ needs.prepare.outputs.version }} failed!"
+          echo "🔍 Check the workflow logs for details"
+          exit 1
