@@ -91,7 +91,7 @@ func (p *Program) run() {
 <!DOCTYPE html>
 <html>
 <head>
-    <title>Gin Web Service</title>
+    <title>Gin Proxy HTML Service</title>
     <style>
         body { font-family: Arial, sans-serif; margin: 40px; background: #f5f5f5; }
         .container { max-width: 600px; margin: 0 auto; background: white; padding: 40px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
@@ -102,7 +102,7 @@ func (p *Program) run() {
 </head>
 <body>
     <div class="container">
-        <h1>🚀 Gin Web Service</h1>
+        <h1>🚀 Gin Proxy HTML Service</h1>
         <p class="status">✅ 服务运行正常</p>
         <p>当前时间: <strong>`+time.Now().Format("2006-01-02 15:04:05")+`</strong></p>
         
@@ -128,7 +128,7 @@ func (p *Program) run() {
 	{
 		api.GET("/info", func(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
-				"service": "Gin Web Service",
+				"service": "Gin Proxy HTML Service",
 				"version": "1.0.0",
 				"time":    time.Now().Format("2006-01-02 15:04:05"),
 				"static":  p.config.StaticPath,
@@ -178,9 +178,9 @@ func main() {
 
 	// 服务配置
 	config := ServiceConfig{
-		Name:        "gin-web-service",
-		DisplayName: "Gin Web Service",
-		Description: "基于Gin框架的Web服务，支持Vue前端代理",
+		Name:        "gin-proxy-html-service",
+		DisplayName: "Gin Proxy HTML Service",
+		Description: "基于Gin框架的Web代理服务，支持Vue前端代理",
 		Port:        "8300",
 		StaticPath:  filepath.Join(execPath, "dist"), // 默认使用同目录下的dist文件夹
 	}
@@ -325,7 +325,7 @@ func main() {
 			}
 
 		case "help", "-h", "--help":
-			fmt.Println("Gin Web Service - 服务管理工具")
+			fmt.Println("Gin Proxy HTML Service - 服务管理工具")
 			fmt.Println()
 			fmt.Println("使用方法:")
 			fmt.Printf("  %s [命令]\n", os.Args[0])
